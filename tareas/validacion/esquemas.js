@@ -336,6 +336,18 @@ function esZonaHoraria(zona) {
 
 const interruptor = (nombre) => z.boolean({ error: `"${nombre}" tiene que ser verdadero o falso` }).optional();
 
+// «Tu horario» (paso 10.2.1): una hora en punto, en minutos desde las 0:00 (480 = 8:00, 1440 = las 24:00).
+// .int() rechaza decimales; los múltiplos de 60 obligan a horas en punto, como en el prototipo.
+const DIA_MINIMO = 120; // al menos 2 horas de día
+const horaEnPunto = (nombre, minimo, maximo) =>
+    z
+        .number({ error: `${nombre} tiene que ser un número de minutos` })
+        .int(`${nombre} tiene que ser un número entero de minutos`)
+        .min(minimo, `${nombre} no es válida`)
+        .max(maximo, `${nombre} no es válida`)
+        .refine((minutos) => minutos % 60 === 0, `${nombre} tiene que ser una hora en punto`)
+        .optional();
+
 const esquemaAjustes = z
     .object({
         tema: z.enum(TEMAS, { error: 'El tema no es válido' }).optional(),
@@ -350,8 +362,24 @@ const esquemaAjustes = z
         copia_drive_activa: interruptor('copia_drive_activa'),
         energia_al_reorganizar: interruptor('energia_al_reorganizar'),
         corregir_tiempos: interruptor('corregir_tiempos'),
+        // Tu nombre (paso 10.2.1): las mismas reglas que al registrarte
+        nombre: z
+            .string({ error: 'El nombre tiene que ser un texto' })
+            .trim()
+            .min(1, 'El nombre es obligatorio')
+            .max(100, 'El nombre puede tener como máximo 100 caracteres')
+            .optional(),
+        // Tu horario (paso 10.2.1)
+        dia_inicio: horaEnPunto('La hora de empezar', 0, 1440 - DIA_MINIMO),
+        dia_fin: horaEnPunto('La hora de acabar', DIA_MINIMO, 1440),
+        dia_completo: interruptor('dia_completo'),
     })
-    .refine((d) => Object.values(d).some((v) => v !== undefined), 'No hay nada que cambiar');
+    .refine((d) => Object.values(d).some((v) => v !== undefined), 'No hay nada que cambiar')
+    // Si llegan las dos horas, se comprueban aquí; si llega solo una, la ruta la compara con la que ya tienes
+    .refine(
+        (d) => d.dia_inicio === undefined || d.dia_fin === undefined || d.dia_fin - d.dia_inicio >= DIA_MINIMO,
+        'Tu día tiene que durar al menos 2 horas'
+    );
 
 module.exports = {
     esquemaRegistro,
@@ -369,6 +397,7 @@ module.exports = {
     esquemaCategoriaCambiar,
     esquemaCategoriasDeTarea,
     esquemaAjustes,
+    DIA_MINIMO,
     esquemaMinutosReales,
     esquemaDesatascar,
     esquemaRitmo,

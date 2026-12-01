@@ -221,6 +221,66 @@ test('rutas nuevas de Tachit de principio a fin', opciones, async (t) => {
         assert.strictEqual((await yo.patch('/api/ajustes', { copia_drive_activa: true })).status, 409);
     });
 
+    await t.test('ajustes: tu nombre y tu horario (paso 10.2.1)', async () => {
+        // Por defecto, de 8:00 a 22:00 y sin «Día completo»
+        const antes = (await yo.get('/api/ajustes')).body;
+        assert.strictEqual(antes.nombre, eva.nombre);
+        assert.strictEqual(antes.dia_inicio, 480);
+        assert.strictEqual(antes.dia_fin, 1320);
+        assert.strictEqual(antes.dia_completo, false);
+
+        // Cambiar el nombre (se quitan los espacios de los lados) y el horario de golpe
+        assert.strictEqual((await yo.patch('/api/ajustes', { nombre: '  Eva María  ', dia_inicio: 420, dia_fin: 1380 })).status, 200);
+        let leidos = (await yo.get('/api/ajustes')).body;
+        assert.strictEqual(leidos.nombre, 'Eva María');
+        assert.strictEqual(leidos.dia_inicio, 420);
+        assert.strictEqual(leidos.dia_fin, 1380);
+
+        // Una sola hora: se compara con la que ya tienes (7:00 → acabar a las 8:00 sería solo 1 hora)
+        const corto = await yo.patch('/api/ajustes', { dia_fin: 480 });
+        assert.strictEqual(corto.status, 400);
+        assert.strictEqual(corto.body.mensaje, 'Tu día tiene que durar al menos 2 horas');
+        assert.strictEqual((await yo.patch('/api/ajustes', { dia_fin: 540 })).status, 200); // 7:00–9:00, justo 2 horas
+
+        // «Día completo»: se guarda aparte, sin perder tu horario
+        assert.strictEqual((await yo.patch('/api/ajustes', { dia_completo: true })).status, 200);
+        leidos = (await yo.get('/api/ajustes')).body;
+        assert.strictEqual(leidos.dia_completo, true);
+        assert.strictEqual(leidos.dia_inicio, 420);
+        assert.strictEqual(leidos.dia_fin, 540);
+
+        // Lo de otro usuario no cambia
+        const suyos = (await otro.get('/api/ajustes')).body;
+        assert.strictEqual(suyos.nombre, leo.nombre);
+        assert.strictEqual(suyos.dia_inicio, 480);
+    });
+
+    await t.test('ajustes: nombres y horarios imposibles', async () => {
+        const malos = [
+            { nombre: '   ' }, // vacío
+            { nombre: 'x'.repeat(101) }, // demasiado largo
+            { nombre: 42 },
+            { dia_inicio: 450 }, // 7:30: no es una hora en punto
+            { dia_inicio: -60 },
+            { dia_fin: 1500 }, // más de 24 h
+            { dia_inicio: 7.5 * 60 + 0.5 },
+            { dia_inicio: '480' }, // texto en vez de número
+            { dia_inicio: 600, dia_fin: 660 }, // solo 1 hora
+            { dia_inicio: 1320, dia_fin: 480 }, // al revés
+            { dia_completo: 'si' },
+        ];
+        for (const cuerpo of malos) {
+            assert.strictEqual((await yo.patch('/api/ajustes', cuerpo)).status, 400, JSON.stringify(cuerpo));
+        }
+        // La base de datos también lo impide (por si algún día falla la API): regla CHECK
+        await assert.rejects(dbTareas.query('UPDATE usuarios SET dia_inicio = 450 WHERE email = ?', [eva.email]));
+        await assert.rejects(dbTareas.query('UPDATE usuarios SET dia_inicio = 600, dia_fin = 660 WHERE email = ?', [eva.email]));
+        // Nada de lo anterior ha cambiado el horario
+        const leidos = (await yo.get('/api/ajustes')).body;
+        assert.strictEqual(leidos.dia_inicio, 420);
+        assert.strictEqual(leidos.dia_fin, 540);
+    });
+
     await t.test('completar con PATCH: solo cambia el estado, sin pisar nada más', async () => {
         const id = (await yo.post('/api/tareas', {
             titulo: 'Pagar el recibo de la luz', descripcion: 'Con la tarjeta', fecha_limite: '2026-11-03', hora_limite: '10:00',
