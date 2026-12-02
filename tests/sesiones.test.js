@@ -98,6 +98,11 @@ test('sesión: cerrar sesión sin cookie responde 200 y borra la cookie igualmen
 
 // ---------- Con la base de datos de pruebas ----------
 
+test('tus sesiones: sin pase corto no se puede ver ni cerrar nada (401)', async () => {
+    assert.strictEqual((await desdeOtraIp(request(app).get('/api/auth/sesiones'))).status, 401);
+    assert.strictEqual((await desdeOtraIp(request(app).post('/api/auth/cerrar-otras-sesiones'))).status, 401);
+});
+
 test('sesión: entrar, renovar y cerrar sesión', opcionesBD, async (t) => {
     const ana = nuevaPersona('Ana');
     let login;
@@ -219,5 +224,69 @@ test('sesión: casos especiales', opcionesBD, async (t) => {
         const pase = paseDeLaRespuesta(await registrarYEntrar(ivo));
         await dbTareas.query('DELETE FROM usuarios WHERE email = ?', [ivo.email]);
         assert.strictEqual((await renovar(pase)).status, 401);
+    });
+});
+
+// ---------- Tus sesiones: en cuántos dispositivos estás y cerrar las demás (Fase 10, paso 10.2.2) ----------
+test('tus sesiones: contar y cerrar las de los demás dispositivos', opcionesBD, async (t) => {
+    const ona = nuevaPersona('Ona');
+    // Ona entra en 3 dispositivos (el móvil, el portátil y el ordenador del trabajo)
+    const movil = await registrarYEntrar(ona);
+    const entrar = () => desdeOtraIp(request(app).post('/api/auth/login')).send({ email: ona.email, contrasena: ona.contrasena });
+    const portatil = await entrar();
+    const trabajo = await entrar();
+    const token = movil.body.token;
+    let paseMovil = paseDeLaRespuesta(movil);
+    const pasePortatil = paseDeLaRespuesta(portatil);
+    const paseTrabajo = paseDeLaRespuesta(trabajo);
+    const contar = () => desdeOtraIp(request(app).get('/api/auth/sesiones')).set('Authorization', `Bearer ${token}`);
+    const cerrarOtras = (pase) => {
+        const peticion = desdeOtraIp(request(app).post('/api/auth/cerrar-otras-sesiones')).set('Authorization', `Bearer ${token}`);
+        return pase ? peticion.set('Cookie', `${sesiones.NOMBRE_COOKIE}=${pase}`) : peticion;
+    };
+
+    await t.test('cuenta los dispositivos en los que está dentro', async () => {
+        const res = await contar();
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.abiertas, 3);
+    });
+
+    await t.test('renovar no suma un dispositivo más (el pase cambia, la sesión es la misma)', async () => {
+        const res = await renovar(paseMovil);
+        assert.strictEqual(res.status, 200);
+        paseMovil = paseDeLaRespuesta(res);
+        assert.strictEqual((await contar()).body.abiertas, 3);
+    });
+
+    await t.test('sin la cookie de este dispositivo no se cierra nada (401)', async () => {
+        assert.strictEqual((await cerrarOtras(null)).status, 401);
+        assert.strictEqual((await contar()).body.abiertas, 3);
+    });
+
+    await t.test('con la cookie de OTRA persona tampoco (401) y su sesión sigue intacta', async () => {
+        const pol = nuevaPersona('Pol');
+        const pasePol = paseDeLaRespuesta(await registrarYEntrar(pol));
+        assert.strictEqual((await cerrarOtras(pasePol)).status, 401);
+        assert.strictEqual((await contar()).body.abiertas, 3);
+        assert.strictEqual((await renovar(pasePol)).status, 200);
+    });
+
+    await t.test('cierra las otras 2 y deja abierta la de este dispositivo', async () => {
+        const res = await cerrarOtras(paseMovil);
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.cerradas, 2);
+        assert.strictEqual((await contar()).body.abiertas, 1);
+        assert.strictEqual((await renovar(pasePortatil)).status, 401);
+        assert.strictEqual((await renovar(paseTrabajo)).status, 401);
+        const sigue = await renovar(paseMovil); // este dispositivo sigue dentro
+        assert.strictEqual(sigue.status, 200);
+        paseMovil = paseDeLaRespuesta(sigue);
+    });
+
+    await t.test('si ya no hay otras, responde bien y no cierra ninguna', async () => {
+        const res = await cerrarOtras(paseMovil);
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.cerradas, 0);
+        assert.strictEqual((await contar()).body.abiertas, 1);
     });
 });

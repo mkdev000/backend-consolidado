@@ -147,6 +147,45 @@ async function cerrarTodas(conexion, userId) {
     await conexion.query('UPDATE sesiones SET revocada_en = NOW() WHERE user_id = ? AND revocada_en IS NULL', [userId]);
 }
 
+// ---------- Tus sesiones (Fase 10, paso 10.2.2) ----------
+// Una «sesión» es una familia de pases: cada vez que entras en un dispositivo (o navegador) nace una familia nueva.
+// Está abierta si su pase actual vale: sin anular, sin caducar y sin haberse cambiado ya por otro.
+
+// ¿En cuántos dispositivos estás dentro ahora mismo?
+async function contarAbiertas(userId) {
+    const [[fila]] = await dbTareas.query(
+        `SELECT COUNT(DISTINCT familia) AS abiertas FROM sesiones
+         WHERE user_id = ? AND revocada_en IS NULL AND usado_en IS NULL AND caduca_en > NOW()`,
+        [userId]
+    );
+    return Number(fila.abiertas);
+}
+
+// La familia de ESTE dispositivo: la del pase de su cookie, solo si es de esta persona y sigue valiendo.
+// (Si el pase es de otra persona, está anulado o caducado, devuelve null: no se puede saber cuál es «este».)
+async function familiaDe(codigo, userId) {
+    const [filas] = await dbTareas.query(
+        'SELECT familia FROM sesiones WHERE token_hash = ? AND user_id = ? AND revocada_en IS NULL AND caduca_en > NOW()',
+        [huella(codigo), userId]
+    );
+    return filas[0] ? filas[0].familia : null;
+}
+
+// Cierra todas tus sesiones MENOS la de este dispositivo (la familia que se pasa). Devuelve cuántas ha cerrado.
+// Recibe la conexión para poder hacerlo dentro de una transacción (por ejemplo, al cambiar la contraseña).
+async function cerrarOtras(conexion, userId, familiaActual) {
+    const [[fila]] = await conexion.query(
+        `SELECT COUNT(DISTINCT familia) AS otras FROM sesiones
+         WHERE user_id = ? AND familia <> ? AND revocada_en IS NULL AND usado_en IS NULL AND caduca_en > NOW()`,
+        [userId, familiaActual]
+    );
+    await conexion.query('UPDATE sesiones SET revocada_en = NOW() WHERE user_id = ? AND familia <> ? AND revocada_en IS NULL', [
+        userId,
+        familiaActual,
+    ]);
+    return Number(fila.otras);
+}
+
 module.exports = {
     NOMBRE_COOKIE,
     SEGUNDOS_GRACIA,
@@ -156,6 +195,9 @@ module.exports = {
     renovar,
     cerrarSesion,
     cerrarTodas,
+    contarAbiertas,
+    familiaDe,
+    cerrarOtras,
     leerCookie,
     ponerCookie,
     borrarCookie,

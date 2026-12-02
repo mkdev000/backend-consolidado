@@ -24,6 +24,7 @@ const {
 const google = require('../google');
 const recuperacion = require('../recuperacion');
 const sesiones = require('../sesiones');
+const verificarToken = require('../middleware/verificarToken');
 
 // Hash falso: si el email no existe, comparamos igualmente contra este hash.
 // Así el login tarda lo mismo exista o no el email, y nadie puede averiguar
@@ -230,6 +231,38 @@ router.post('/cerrar-sesion', async (req, res) => {
     }
     sesiones.borrarCookie(res);
     res.json({ mensaje: 'Sesión cerrada' });
+});
+
+// ---------- Tus sesiones (Fase 10, paso 10.2.2) ----------
+// Van en /api/auth porque la cookie del pase de renovación SOLO viaja a estas rutas: así sabemos
+// cuál es «este dispositivo». Además piden el pase corto (verificarToken), como el resto de la app:
+// una web ajena no puede ponerlo en la petición, así que no puede pedir esto por ti (protección CSRF).
+
+// ¿En cuántos dispositivos estás dentro? (Ajustes → «Ahora estás dentro en 2 dispositivos»)
+router.get('/sesiones', verificarToken, async (req, res) => {
+    try {
+        res.json({ abiertas: await sesiones.contarAbiertas(req.usuario.id) });
+    } catch (error) {
+        registrarError('sesiones/contar', error);
+        res.status(500).json({ mensaje: 'Error interno del servidor' });
+    }
+});
+
+// Cerrar la sesión en todos tus demás dispositivos. La de este se queda abierta.
+router.post('/cerrar-otras-sesiones', verificarToken, async (req, res) => {
+    const codigo = sesiones.leerCookie(req);
+    try {
+        // Sin una cookie válida de ESTA persona no sabemos cuál es este dispositivo: mejor no cerrar nada
+        const familia = codigo ? await sesiones.familiaDe(codigo, req.usuario.id) : null;
+        if (!familia) {
+            return res.status(401).json({ mensaje: 'Tu sesión ha caducado. Vuelve a entrar.' });
+        }
+        const cerradas = await sesiones.cerrarOtras(dbTareas, req.usuario.id, familia);
+        res.json({ mensaje: cerradas === 1 ? 'Se ha cerrado 1 sesión' : `Se han cerrado ${cerradas} sesiones`, cerradas });
+    } catch (error) {
+        registrarError('sesiones/cerrar-otras', error);
+        res.status(500).json({ mensaje: 'Error interno del servidor' });
+    }
 });
 
 // ---------- ¿Olvidaste tu contraseña? ----------
