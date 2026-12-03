@@ -86,6 +86,17 @@ const esquemaRestablecerContrasena = z.object({
     contrasena: contrasenaSegura,
 });
 
+// Cambiar la contraseña desde Ajustes (paso 10.2.3):
+//  - la actual, SIN requisitos (puede ser de antes de que existieran) y de un tamaño razonable
+//  - la nueva, con los MISMOS requisitos que al registrarse
+const esquemaCambiarContrasena = z.object({
+    actual: z
+        .string({ error: 'Escribe tu contraseña actual' })
+        .min(1, 'Escribe tu contraseña actual')
+        .max(200, 'La contraseña actual no es correcta'),
+    nueva: contrasenaSegura,
+});
+
 // "Continuar con Google": solo llega el código de un solo uso que da la ventanita de Google.
 // (Los códigos de Google miden unos 70-100 caracteres; 1024 deja margen sin aceptar textos enormes.)
 const esquemaGoogle = z.object({
@@ -387,6 +398,7 @@ module.exports = {
     esquemaGoogle,
     esquemaOlvideContrasena,
     esquemaRestablecerContrasena,
+    esquemaCambiarContrasena,
     esquemaTarea,
     esquemaTareaCrear,
     esquemaEstadoTarea,

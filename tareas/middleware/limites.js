@@ -89,6 +89,21 @@ const limiteRenovar = rateLimit({
     message: { mensaje: 'Demasiadas peticiones. Espera unos minutos y vuelve a probar.' },
 });
 
+// 8) Cambiar la contraseña desde Ajustes (paso 10.2.3): 5 intentos con la contraseña ACTUAL mal cada 15 minutos
+//    POR CUENTA. Si alguien coge tu móvil con la sesión abierta, no puede probar contraseñas sin parar.
+//    Solo cuentan los intentos en que la ruta marca res.locals.contrasenaMal (la actual no era correcta):
+//    equivocarte con los requisitos de la nueva no te bloquea.
+//    Va después de verificarToken, así que ya sabemos quién eres (req.usuario.id): la cuenta es la «llave».
+const limiteCambiarContrasena = rateLimit({
+    ...comunes,
+    windowMs: 15 * MINUTO,
+    limit: 5,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: (req, res) => !res.locals.contrasenaMal,
+    keyGenerator: (req) => `cambiar-contrasena:${req.usuario?.id ?? '(nadie)'}`,
+    message: { mensaje: 'Demasiados intentos para cambiar la contraseña. Espera 15 minutos y vuelve a probar.' },
+});
+
 module.exports = {
     limiteLoginPorIp,
     limiteLoginPorEmail,
@@ -97,4 +112,5 @@ module.exports = {
     limiteRecuperacionPorEmail,
     limiteRestablecer,
     limiteRenovar,
+    limiteCambiarContrasena,
 };

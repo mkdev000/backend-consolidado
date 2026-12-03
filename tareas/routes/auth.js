@@ -9,6 +9,7 @@ const {
     esquemaGoogle,
     esquemaOlvideContrasena,
     esquemaRestablecerContrasena,
+    esquemaCambiarContrasena,
 } = require('../validacion/esquemas');
 const {
     limiteLoginPorIp,
@@ -18,6 +19,7 @@ const {
     limiteRecuperacionPorEmail,
     limiteRestablecer,
     limiteRenovar,
+    limiteCambiarContrasena,
 } = require('../middleware/limites');
 // Se usa como "google.obtenerDatosDeGoogle(...)" (y no desestructurado) para que las pruebas
 // puedan sustituir a Google por un doble de prueba sin conectarse a Internet.
@@ -25,6 +27,7 @@ const google = require('../google');
 const recuperacion = require('../recuperacion');
 const sesiones = require('../sesiones');
 const verificarToken = require('../middleware/verificarToken');
+const { enTransaccion } = require('../utilidades');
 
 // Hash falso: si el email no existe, comparamos igualmente contra este hash.
 // Así el login tarda lo mismo exista o no el email, y nadie puede averiguar
@@ -261,6 +264,60 @@ router.post('/cerrar-otras-sesiones', verificarToken, async (req, res) => {
         res.json({ mensaje: cerradas === 1 ? 'Se ha cerrado 1 sesión' : `Se han cerrado ${cerradas} sesiones`, cerradas });
     } catch (error) {
         registrarError('sesiones/cerrar-otras', error);
+        res.status(500).json({ mensaje: 'Error interno del servidor' });
+    }
+});
+
+// ---------- Cambiar la contraseña desde Ajustes (Fase 10, paso 10.2.3) ----------
+// Pide la contraseña ACTUAL: si alguien coge tu móvil con la sesión abierta, no puede cambiártela.
+// Al cambiarla se cierran tus otras sesiones (por si alguien se había colado) y se anulan los enlaces
+// de «¿Olvidaste tu contraseña?» que tuvieras pendientes. La sesión de este dispositivo sigue abierta.
+// Si la actual no es correcta responde 400 (no 401): 401 la app lo entiende como «pase caducado» y repetiría.
+router.post('/cambiar-contrasena', verificarToken, limiteCambiarContrasena, validar(esquemaCambiarContrasena), async (req, res) => {
+    const userId = req.usuario.id;
+    const { actual, nueva } = req.datos;
+    const codigo = sesiones.leerCookie(req);
+    try {
+        // Sin una cookie válida de esta persona no sabemos qué sesión dejar abierta
+        const familia = codigo ? await sesiones.familiaDe(codigo, userId) : null;
+        if (!familia) {
+            return res.status(401).json({ mensaje: 'Tu sesión ha caducado. Vuelve a entrar.' });
+        }
+
+        const [[usuario]] = await dbTareas.query('SELECT contrasena FROM usuarios WHERE id = ?', [userId]);
+        if (!usuario) return res.status(404).json({ mensaje: 'Usuario no encontrado' });
+        if (!usuario.contrasena) {
+            return res.status(409).json({
+                mensaje: 'Entras con Google: no tienes contraseña en Tachit. Si quieres una, usa «¿Olvidaste tu contraseña?» en la pantalla de entrar.',
+            });
+        }
+        if (!(await bcrypt.compare(actual, usuario.contrasena))) {
+            res.locals.contrasenaMal = true; // cuenta para el límite de intentos
+            return res.status(400).json({ mensaje: 'La contraseña actual no es correcta' });
+        }
+        if (actual === nueva) {
+            return res.status(400).json({ mensaje: 'La contraseña nueva tiene que ser distinta de la actual' });
+        }
+
+        // bcrypt es lento A PROPÓSITO: se hace antes de abrir la transacción para no tenerla abierta mucho rato
+        const hashNuevo = await bcrypt.hash(nueva, 10);
+        const cerradas = await enTransaccion(dbTareas, async (conexion) => {
+            // «AND contrasena = ?»: solo si nadie la ha cambiado mientras tanto (por ejemplo, con un enlace)
+            const [cambio] = await conexion.query('UPDATE usuarios SET contrasena = ? WHERE id = ? AND contrasena = ?', [
+                hashNuevo,
+                userId,
+                usuario.contrasena,
+            ]);
+            if (cambio.affectedRows === 0) return null;
+            await conexion.query('UPDATE restablecimientos_contrasena SET usado_en = NOW() WHERE user_id = ? AND usado_en IS NULL', [userId]);
+            return sesiones.cerrarOtras(conexion, userId, familia);
+        });
+        if (cerradas === null) {
+            return res.status(409).json({ mensaje: 'Tu contraseña acaba de cambiar en otro sitio. Vuelve a intentarlo.' });
+        }
+        res.json({ mensaje: 'Contraseña cambiada', cerradas });
+    } catch (error) {
+        registrarError('cambiar-contrasena', error);
         res.status(500).json({ mensaje: 'Error interno del servidor' });
     }
 });

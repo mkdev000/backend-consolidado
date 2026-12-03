@@ -103,6 +103,11 @@ test('tus sesiones: sin pase corto no se puede ver ni cerrar nada (401)', async 
     assert.strictEqual((await desdeOtraIp(request(app).post('/api/auth/cerrar-otras-sesiones'))).status, 401);
 });
 
+test('cambiar la contraseña: sin pase corto responde 401', async () => {
+    const res = await desdeOtraIp(request(app).post('/api/auth/cambiar-contrasena')).send({ actual: 'x', nueva: 'Nueva-clave-1!' });
+    assert.strictEqual(res.status, 401);
+});
+
 test('sesión: entrar, renovar y cerrar sesión', opcionesBD, async (t) => {
     const ana = nuevaPersona('Ana');
     let login;
@@ -288,5 +293,76 @@ test('tus sesiones: contar y cerrar las de los demás dispositivos', opcionesBD,
         assert.strictEqual(res.status, 200);
         assert.strictEqual(res.body.cerradas, 0);
         assert.strictEqual((await contar()).body.abiertas, 1);
+    });
+});
+
+// ---------- Cambiar la contraseña desde Ajustes (Fase 10, paso 10.2.3) ----------
+test('cambiar la contraseña desde Ajustes', opcionesBD, async (t) => {
+    const uma = nuevaPersona('Uma');
+    const movil = await registrarYEntrar(uma);
+    const portatil = await desdeOtraIp(request(app).post('/api/auth/login')).send({ email: uma.email, contrasena: uma.contrasena });
+    const token = movil.body.token;
+    const paseMovil = paseDeLaRespuesta(movil);
+    const pasePortatil = paseDeLaRespuesta(portatil);
+    const nueva = `Otra-${marca}-U!`;
+    const cambiar = (cuerpo, pase = paseMovil, conToken = token) => {
+        const peticion = desdeOtraIp(request(app).post('/api/auth/cambiar-contrasena')).set('Authorization', `Bearer ${conToken}`);
+        return (pase ? peticion.set('Cookie', `${sesiones.NOMBRE_COOKIE}=${pase}`) : peticion).send(cuerpo);
+    };
+    const entrar = (contrasena) => desdeOtraIp(request(app).post('/api/auth/login')).send({ email: uma.email, contrasena });
+
+    await t.test('con la contraseña actual mal: 400 y no cambia nada', async () => {
+        const res = await cambiar({ actual: 'No-es-esta-1!', nueva });
+        assert.strictEqual(res.status, 400);
+        assert.strictEqual(res.body.mensaje, 'La contraseña actual no es correcta');
+    });
+
+    await t.test('la nueva tiene los requisitos de siempre y tiene que ser distinta', async () => {
+        assert.strictEqual((await cambiar({ actual: uma.contrasena, nueva: 'corta' })).status, 400);
+        assert.strictEqual((await cambiar({ actual: uma.contrasena })).status, 400);
+        const igual = await cambiar({ actual: uma.contrasena, nueva: uma.contrasena });
+        assert.strictEqual(igual.status, 400);
+        assert.strictEqual(igual.body.mensaje, 'La contraseña nueva tiene que ser distinta de la actual');
+    });
+
+    await t.test('sin la cookie de este dispositivo: 401 y no cambia nada', async () => {
+        assert.strictEqual((await cambiar({ actual: uma.contrasena, nueva }, null)).status, 401);
+        assert.strictEqual((await entrar(uma.contrasena)).status, 200); // la de siempre sigue sirviendo
+    });
+
+    await t.test('bien: cambia, cierra las otras sesiones y esta sigue abierta', async () => {
+        const res = await cambiar({ actual: uma.contrasena, nueva });
+        assert.strictEqual(res.status, 200);
+        assert.ok(res.body.cerradas >= 1); // el portátil (y el login de la prueba anterior)
+        assert.strictEqual((await entrar(uma.contrasena)).status, 401); // la antigua ya no sirve
+        assert.strictEqual((await entrar(nueva)).status, 200); // la nueva sí
+        assert.strictEqual((await renovar(pasePortatil)).status, 401); // el portátil queda fuera
+        assert.strictEqual((await renovar(paseMovil)).status, 200); // este dispositivo sigue dentro
+        // En la base de datos solo está la huella de bcrypt, nunca la contraseña
+        const [[fila]] = await dbTareas.query('SELECT contrasena FROM usuarios WHERE email = ?', [uma.email]);
+        assert.ok(fila.contrasena.startsWith('$2'));
+        assert.ok(!fila.contrasena.includes(nueva));
+    });
+
+    await t.test('una cuenta que entra con Google no tiene contraseña que cambiar (409)', async () => {
+        const gil = nuevaPersona('Gil');
+        const res = await registrarYEntrar(gil);
+        await dbTareas.query('UPDATE usuarios SET google_sub = ?, contrasena = NULL WHERE email = ?', [`sub-cambiar-${marca}`, gil.email]);
+        const r = await cambiar({ actual: gil.contrasena, nueva }, paseDeLaRespuesta(res), res.body.token);
+        assert.strictEqual(r.status, 409);
+    });
+
+    await t.test('límite: el 6.º intento con la actual mal en 15 minutos recibe 429 (aunque cambie de conexión)', async () => {
+        const ran = nuevaPersona('Ran');
+        const res = await registrarYEntrar(ran);
+        const pase = paseDeLaRespuesta(res);
+        // Equivocarse con los requisitos de la nueva NO cuenta para el límite
+        for (let i = 0; i < 6; i++) {
+            assert.strictEqual((await cambiar({ actual: ran.contrasena, nueva: 'corta' }, pase, res.body.token)).status, 400);
+        }
+        for (let i = 0; i < 5; i++) {
+            assert.strictEqual((await cambiar({ actual: `Mala-${i}-x!`, nueva }, pase, res.body.token)).status, 400);
+        }
+        assert.strictEqual((await cambiar({ actual: ran.contrasena, nueva }, pase, res.body.token)).status, 429);
     });
 });
