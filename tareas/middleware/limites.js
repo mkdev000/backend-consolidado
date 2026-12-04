@@ -104,6 +104,17 @@ const limiteCambiarContrasena = rateLimit({
     message: { mensaje: 'Demasiados intentos para cambiar la contraseña. Espera 15 minutos y vuelve a probar.' },
 });
 
+// 9) Descargar tus datos (paso 10.2.4): 10 descargas cada 15 minutos POR CUENTA (cuentan todas).
+//    Preparar el archivo lee todo lo tuyo de la base de datos; así nadie puede saturar el servidor pidiéndolo sin parar.
+//    Va después de verificarToken, así que la «llave» es tu cuenta.
+const limiteExportar = rateLimit({
+    ...comunes,
+    windowMs: 15 * MINUTO,
+    limit: 10,
+    keyGenerator: (req) => `exportar:${req.usuario?.id ?? '(nadie)'}`,
+    message: { mensaje: 'Has descargado tus datos muchas veces seguidas. Espera 15 minutos y vuelve a probar.' },
+});
+
 module.exports = {
     limiteLoginPorIp,
     limiteLoginPorEmail,
@@ -113,4 +124,5 @@ module.exports = {
     limiteRestablecer,
     limiteRenovar,
     limiteCambiarContrasena,
+    limiteExportar,
 };

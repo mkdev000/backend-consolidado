@@ -54,12 +54,14 @@ const subtareasRoutes = require('./tareas/routes/subtareas');
 const categoriasRoutes = require('./tareas/routes/categorias');
 const ajustesRoutes = require('./tareas/routes/ajustes');
 const ritmoRoutes = require('./tareas/routes/ritmo');
+const datosRoutes = require('./tareas/routes/datos');
 app.use('/api/auth', authRoutes);
 app.use('/api/tareas', tareasRoutes);
 app.use('/api/subtareas', subtareasRoutes);
 app.use('/api/categorias', categoriasRoutes);
 app.use('/api/ajustes', ajustesRoutes);
 app.use('/api/ritmo', ritmoRoutes);
+app.use('/api/datos', datosRoutes);
 
 // Manejador de errores (siempre el último).
 // Si algo falla y nadie lo ha controlado, responde con un JSON genérico
