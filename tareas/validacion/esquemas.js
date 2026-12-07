@@ -97,6 +97,17 @@ const esquemaCambiarContrasena = z.object({
     nueva: contrasenaSegura,
 });
 
+// Borrar tu cuenta desde Ajustes (paso 10.2.5):
+//  - confirmacion: hay que escribir BORRAR (da igual mayúsculas o espacios alrededor, como en el prototipo)
+//  - contrasena: tu contraseña, si tienes. Si entras con Google no hace falta (la ruta decide si es obligatoria)
+const esquemaBorrarCuenta = z.object({
+    confirmacion: z
+        .string({ error: 'Escribe BORRAR para confirmar' })
+        .max(20, 'Escribe BORRAR para confirmar')
+        .refine((texto) => texto.trim().toUpperCase() === 'BORRAR', 'Escribe BORRAR para confirmar'),
+    contrasena: z.string({ error: 'La contraseña no es correcta' }).max(200, 'La contraseña no es correcta').optional(),
+});
+
 // "Continuar con Google": solo llega el código de un solo uso que da la ventanita de Google.
 // (Los códigos de Google miden unos 70-100 caracteres; 1024 deja margen sin aceptar textos enormes.)
 const esquemaGoogle = z.object({
@@ -399,6 +410,7 @@ module.exports = {
     esquemaOlvideContrasena,
     esquemaRestablecerContrasena,
     esquemaCambiarContrasena,
+    esquemaBorrarCuenta,
     esquemaTarea,
     esquemaTareaCrear,
     esquemaEstadoTarea,

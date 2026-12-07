@@ -366,3 +366,103 @@ test('cambiar la contraseña desde Ajustes', opcionesBD, async (t) => {
         assert.strictEqual((await cambiar({ actual: ran.contrasena, nueva }, pase, res.body.token)).status, 429);
     });
 });
+
+test('borrar la cuenta: sin pase corto responde 401', async () => {
+    assert.strictEqual((await request(app).post('/api/auth/borrar-cuenta').send({ confirmacion: 'BORRAR' })).status, 401);
+});
+
+test('borrar la cuenta desde Ajustes', opcionesBD, async (t) => {
+    const borrar = (res, cuerpo, pase = paseDeLaRespuesta(res)) => {
+        const peticion = desdeOtraIp(request(app).post('/api/auth/borrar-cuenta')).set('Authorization', `Bearer ${res.body.token}`);
+        return (pase ? peticion.set('Cookie', `${sesiones.NOMBRE_COOKIE}=${pase}`) : peticion).send(cuerpo);
+    };
+    const existe = async (email) => (await dbTareas.query('SELECT id FROM usuarios WHERE email = ?', [email]))[0].length === 1;
+
+    const vic = nuevaPersona('Vic');
+    const movil = await registrarYEntrar(vic);
+    const portatil = await desdeOtraIp(request(app).post('/api/auth/login')).send({ email: vic.email, contrasena: vic.contrasena });
+    const [[{ id: idVic }]] = await dbTareas.query('SELECT id FROM usuarios WHERE email = ?', [vic.email]);
+    const yo = (metodo, url, cuerpo) => request(app)[metodo](url).set('Authorization', `Bearer ${movil.body.token}`).send(cuerpo);
+
+    // Otra persona que NO debe perder nada
+    const zoe = nuevaPersona('Zoe');
+    const deZoe = await registrarYEntrar(zoe);
+
+    await t.test('sin escribir BORRAR, o escrito mal: 400 y no se borra nada', async () => {
+        for (const cuerpo of [{}, { confirmacion: '' }, { confirmacion: 'borrar ya' }, { confirmacion: 'BORAR' }, { confirmacion: 5 }]) {
+            const r = await borrar(movil, { ...cuerpo, contrasena: vic.contrasena });
+            assert.strictEqual(r.status, 400, `debería rechazar ${JSON.stringify(cuerpo)}`);
+        }
+        assert.ok(await existe(vic.email));
+    });
+
+    await t.test('con contraseña: hay que escribirla, y bien', async () => {
+        const sin = await borrar(movil, { confirmacion: 'BORRAR' });
+        assert.strictEqual(sin.status, 400);
+        assert.strictEqual(sin.body.mensaje, 'Escribe tu contraseña para confirmar');
+        const mal = await borrar(movil, { confirmacion: 'BORRAR', contrasena: 'No-es-esta-1!' });
+        assert.strictEqual(mal.status, 400);
+        assert.strictEqual(mal.body.mensaje, 'La contraseña no es correcta');
+        assert.ok(await existe(vic.email));
+    });
+
+    await t.test('sin la cookie de este dispositivo: 401 y no se borra nada', async () => {
+        assert.strictEqual((await borrar(movil, { confirmacion: 'BORRAR', contrasena: vic.contrasena }, null)).status, 401);
+        // Con la cookie de OTRA persona, tampoco
+        assert.strictEqual((await borrar(movil, { confirmacion: 'BORRAR', contrasena: vic.contrasena }, paseDeLaRespuesta(deZoe))).status, 401);
+        assert.ok(await existe(vic.email));
+    });
+
+    await t.test('bien: se borra TODO lo suyo, en todos sus dispositivos, y nada de nadie más', async () => {
+        // Cosas de Vic: una categoría, una tarea con subtarea y categoría, y una tarea tachada (historial)
+        const casa = (await yo('post', '/api/categorias', { nombre: 'Casa' })).body.categoria;
+        const tarea = (await yo('post', '/api/tareas', { titulo: 'Regar' })).body.id;
+        assert.strictEqual((await yo('put', `/api/tareas/${tarea}/categorias`, { ids: [casa.id] })).status, 200);
+        assert.strictEqual((await yo('post', '/api/subtareas', { tarea_id: tarea, titulo: 'Llenar la regadera' })).status, 201);
+        const otra = (await yo('post', '/api/tareas', { titulo: 'Comprar pan' })).body.id;
+        assert.strictEqual((await yo('patch', `/api/tareas/${otra}/estado`, { estado: 'completada' })).status, 200);
+
+        // BORRAR en minúsculas y con espacios también vale, como en el prototipo
+        const res = await borrar(movil, { confirmacion: '  borrar ', contrasena: vic.contrasena });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.mensaje, 'Cuenta borrada');
+        // La cookie de este dispositivo se borra del navegador
+        assert.ok((res.headers['set-cookie'] || []).some((c) => c.startsWith(`${sesiones.NOMBRE_COOKIE}=;`)));
+
+        assert.ok(!(await existe(vic.email)));
+        for (const tabla of ['tareas', 'categorias', 'tarea_categorias', 'tarea_eventos', 'sesiones']) {
+            const [[{ n }]] = await dbTareas.query(`SELECT COUNT(*) AS n FROM ${tabla} WHERE user_id = ?`, [idVic]);
+            assert.strictEqual(Number(n), 0, `en ${tabla} no puede quedar nada de Vic`);
+        }
+        const [[{ n: subs }]] = await dbTareas.query('SELECT COUNT(*) AS n FROM subtareas WHERE tarea_id IN (?, ?)', [tarea, otra]);
+        assert.strictEqual(Number(subs), 0);
+
+        // Ya no puede entrar, ni renovar en ningún dispositivo
+        const entrar = await desdeOtraIp(request(app).post('/api/auth/login')).send({ email: vic.email, contrasena: vic.contrasena });
+        assert.strictEqual(entrar.status, 401);
+        assert.strictEqual((await renovar(paseDeLaRespuesta(movil))).status, 401);
+        assert.strictEqual((await renovar(paseDeLaRespuesta(portatil))).status, 401);
+
+        // Zoe sigue igual
+        assert.ok(await existe(zoe.email));
+        assert.strictEqual((await renovar(paseDeLaRespuesta(deZoe))).status, 200);
+    });
+
+    await t.test('una cuenta que entra con Google se borra solo con BORRAR (no tiene contraseña)', async () => {
+        const gal = nuevaPersona('Gal');
+        const res = await registrarYEntrar(gal);
+        await dbTareas.query('UPDATE usuarios SET google_sub = ?, contrasena = NULL WHERE email = ?', [`sub-borrar-${marca}`, gal.email]);
+        assert.strictEqual((await borrar(res, { confirmacion: 'BORRAR' })).status, 200);
+        assert.ok(!(await existe(gal.email)));
+    });
+
+    await t.test('límite: el 6.º intento con la contraseña mal en 15 minutos recibe 429', async () => {
+        const kai = nuevaPersona('Kai');
+        const res = await registrarYEntrar(kai);
+        // Escribir mal BORRAR NO cuenta para el límite
+        for (let i = 0; i < 6; i++) assert.strictEqual((await borrar(res, { confirmacion: 'no', contrasena: kai.contrasena })).status, 400);
+        for (let i = 0; i < 5; i++) assert.strictEqual((await borrar(res, { confirmacion: 'BORRAR', contrasena: `Mala-${i}-x!` })).status, 400);
+        assert.strictEqual((await borrar(res, { confirmacion: 'BORRAR', contrasena: kai.contrasena })).status, 429);
+        assert.ok(await existe(kai.email));
+    });
+});

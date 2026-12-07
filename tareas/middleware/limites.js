@@ -104,7 +104,19 @@ const limiteCambiarContrasena = rateLimit({
     message: { mensaje: 'Demasiados intentos para cambiar la contraseña. Espera 15 minutos y vuelve a probar.' },
 });
 
-// 9) Descargar tus datos (paso 10.2.4): 10 descargas cada 15 minutos POR CUENTA (cuentan todas).
+// 9) Borrar tu cuenta (paso 10.2.5): igual que cambiar la contraseña. 5 intentos con la contraseña mal
+//    cada 15 minutos POR CUENTA; equivocarte al escribir BORRAR no cuenta.
+const limiteBorrarCuenta = rateLimit({
+    ...comunes,
+    windowMs: 15 * MINUTO,
+    limit: 5,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: (req, res) => !res.locals.contrasenaMal,
+    keyGenerator: (req) => `borrar-cuenta:${req.usuario?.id ?? '(nadie)'}`,
+    message: { mensaje: 'Demasiados intentos para borrar la cuenta. Espera 15 minutos y vuelve a probar.' },
+});
+
+// 10) Descargar tus datos (paso 10.2.4): 10 descargas cada 15 minutos POR CUENTA (cuentan todas).
 //    Preparar el archivo lee todo lo tuyo de la base de datos; así nadie puede saturar el servidor pidiéndolo sin parar.
 //    Va después de verificarToken, así que la «llave» es tu cuenta.
 const limiteExportar = rateLimit({
@@ -124,5 +136,6 @@ module.exports = {
     limiteRestablecer,
     limiteRenovar,
     limiteCambiarContrasena,
+    limiteBorrarCuenta,
     limiteExportar,
 };

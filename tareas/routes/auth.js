@@ -10,6 +10,7 @@ const {
     esquemaOlvideContrasena,
     esquemaRestablecerContrasena,
     esquemaCambiarContrasena,
+    esquemaBorrarCuenta,
 } = require('../validacion/esquemas');
 const {
     limiteLoginPorIp,
@@ -20,6 +21,7 @@ const {
     limiteRestablecer,
     limiteRenovar,
     limiteCambiarContrasena,
+    limiteBorrarCuenta,
 } = require('../middleware/limites');
 // Se usa como "google.obtenerDatosDeGoogle(...)" (y no desestructurado) para que las pruebas
 // puedan sustituir a Google por un doble de prueba sin conectarse a Internet.
@@ -318,6 +320,64 @@ router.post('/cambiar-contrasena', verificarToken, limiteCambiarContrasena, vali
         res.json({ mensaje: 'Contraseña cambiada', cerradas });
     } catch (error) {
         registrarError('cambiar-contrasena', error);
+        res.status(500).json({ mensaje: 'Error interno del servidor' });
+    }
+});
+
+// ---------- Borrar tu cuenta desde Ajustes (Fase 10, paso 10.2.5) ----------
+// Se borra TODO lo tuyo, para siempre: la cuenta, tus tareas (con sus subtareas y categorías), tu historial,
+// tus cierres de semana, la conexión con Google, tus avisos y TODAS tus sesiones (en todos tus dispositivos).
+// Para que nadie lo haga por ti, hace falta:
+//   1. el pase corto (verificarToken) Y la cookie de este dispositivo (una web ajena no puede ponerlos),
+//   2. escribir BORRAR,
+//   3. tu contraseña, si tienes (si alguien coge tu móvil con la sesión abierta, no puede borrarte la cuenta).
+//      Si entras con Google no tienes contraseña en Tachit: bastan 1 y 2.
+// La contraseña mal responde 400 (no 401: la app lo entendería como «pase caducado» y lo repetiría) y cuenta
+// para el límite de 5 intentos cada 15 minutos.
+// Es POST y no DELETE porque lleva datos en el cuerpo, y algunos programas por el camino se los quitan a los DELETE.
+router.post('/borrar-cuenta', verificarToken, limiteBorrarCuenta, validar(esquemaBorrarCuenta), async (req, res) => {
+    const userId = req.usuario.id;
+    const { contrasena } = req.datos;
+    const codigo = sesiones.leerCookie(req);
+    try {
+        const familia = codigo ? await sesiones.familiaDe(codigo, userId) : null;
+        if (!familia) {
+            return res.status(401).json({ mensaje: 'Tu sesión ha caducado. Vuelve a entrar.' });
+        }
+
+        const [[usuario]] = await dbTareas.query('SELECT contrasena FROM usuarios WHERE id = ?', [userId]);
+        if (!usuario) return res.status(404).json({ mensaje: 'Usuario no encontrado' });
+        if (usuario.contrasena) {
+            if (!contrasena) return res.status(400).json({ mensaje: 'Escribe tu contraseña para confirmar' });
+            if (!(await bcrypt.compare(contrasena, usuario.contrasena))) {
+                res.locals.contrasenaMal = true; // cuenta para el límite de intentos
+                return res.status(400).json({ mensaje: 'La contraseña no es correcta' });
+            }
+        }
+
+        // Todo o nada, en una transacción:
+        //  - FOR UPDATE «bloquea» tu fila: si a la vez se está creando una tarea tuya (desde otro dispositivo),
+        //    espera a que acabemos, y así no queda ninguna tarea suelta sin dueño.
+        //  - Si tu contraseña ha cambiado desde que la comprobamos (por ejemplo, con un enlace), no se borra nada.
+        //  - Primero tus tareas (sus subtareas y uniones con categorías se van con ellas, ON DELETE CASCADE)
+        //    y después tu usuario: todo lo demás (categorías, historial, cierres, Google, avisos, sesiones
+        //    y enlaces de recuperar la contraseña) se borra solo con él (ON DELETE CASCADE).
+        const borrada = await enTransaccion(dbTareas, async (conexion) => {
+            const [[fila]] = await conexion.query('SELECT contrasena FROM usuarios WHERE id = ? FOR UPDATE', [userId]);
+            if (!fila || fila.contrasena !== usuario.contrasena) return false;
+            await conexion.query('DELETE FROM tareas WHERE user_id = ?', [userId]);
+            await conexion.query('DELETE FROM usuarios WHERE id = ?', [userId]);
+            return true;
+        });
+        if (!borrada) {
+            return res.status(409).json({ mensaje: 'Tu cuenta acaba de cambiar en otro sitio. Vuelve a intentarlo.' });
+        }
+
+        // La cookie de este dispositivo ya no sirve (su sesión se ha borrado): se quita también del navegador
+        sesiones.borrarCookie(res);
+        res.json({ mensaje: 'Cuenta borrada' });
+    } catch (error) {
+        registrarError('borrar-cuenta', error);
         res.status(500).json({ mensaje: 'Error interno del servidor' });
     }
 });
