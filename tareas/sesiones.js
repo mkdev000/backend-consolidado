@@ -163,10 +163,15 @@ async function contarAbiertas(userId) {
 
 // La familia de ESTE dispositivo: la del pase de su cookie, solo si es de esta persona y sigue valiendo.
 // (Si el pase es de otra persona, está anulado o caducado, devuelve null: no se puede saber cuál es «este».)
+// Repaso 10.2.6: un pase YA CAMBIADO por otro solo vale dentro del margen de 30 s (como al renovar).
+// Si no, alguien con una cookie vieja robada podría hacerse pasar por este dispositivo
+// (por ejemplo, para cerrar tus otras sesiones y quedarse él dentro).
 async function familiaDe(codigo, userId) {
     const [filas] = await dbTareas.query(
-        'SELECT familia FROM sesiones WHERE token_hash = ? AND user_id = ? AND revocada_en IS NULL AND caduca_en > NOW()',
-        [huella(codigo), userId]
+        `SELECT familia FROM sesiones
+         WHERE token_hash = ? AND user_id = ? AND revocada_en IS NULL AND caduca_en > NOW()
+           AND (usado_en IS NULL OR usado_en > NOW() - INTERVAL ? SECOND)`,
+        [huella(codigo), userId, SEGUNDOS_GRACIA]
     );
     return filas[0] ? filas[0].familia : null;
 }

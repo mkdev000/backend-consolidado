@@ -466,3 +466,21 @@ test('borrar la cuenta desde Ajustes', opcionesBD, async (t) => {
         assert.ok(await existe(kai.email));
     });
 });
+
+test('repaso 10.2.6: una cookie VIEJA (ya cambiada hace más de 30 s) no sirve como «este dispositivo»', opcionesBD, async () => {
+    const res = await registrarYEntrar(nuevaPersona('Noa'));
+    const paseViejo = paseDeLaRespuesta(res);
+    const renovado = await renovar(paseViejo);
+    assert.strictEqual(renovado.status, 200);
+    const paseNuevo = paseDeLaRespuesta(renovado);
+    const cerrarOtras = (pase) =>
+        desdeOtraIp(request(app).post('/api/auth/cerrar-otras-sesiones'))
+            .set('Authorization', `Bearer ${res.body.token}`)
+            .set('Cookie', `${sesiones.NOMBRE_COOKIE}=${pase}`);
+
+    // Hacemos como si el cambio hubiera sido hace 2 minutos (fuera del margen de 30 s)
+    await dbTareas.query('UPDATE sesiones SET usado_en = NOW() - INTERVAL 2 MINUTE WHERE token_hash = ?', [sesiones.huella(paseViejo)]);
+    assert.strictEqual((await cerrarOtras(paseViejo)).status, 401);
+    // Con la cookie de ahora, sí
+    assert.strictEqual((await cerrarOtras(paseNuevo)).status, 200);
+});
